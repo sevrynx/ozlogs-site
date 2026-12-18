@@ -1,0 +1,147 @@
+# Builds the oz.logs public site from the live Supabase project and deploys it
+# to GitHub Pages (https://sevrynx.github.io/ozlogs-site/).
+#
+# - Every 10 minutes the check job compares site_state.changed_at (bumped by
+#   every publish, edit, unpublish or delete) with the deployed state.txt and
+#   only builds when they differ.
+# - Manual: Actions > Publish site > Run workflow (ref, force), or
+#   gh workflow run publish.yml -R sevrynx/ozlogs-site -f ref=main -f force=true
+# - From elsewhere: POST /repos/sevrynx/ozlogs-site/dispatches
+#   {"event_type": "publish", "client_payload": {"ref": "main", "force": true}}
+#
+# Secrets: SUPABASE_PUBLISHABLE_KEY (public by design, RLS limits it to
+# published content), OZLOGS_SOURCE_DEPLOY_KEY (read-only deploy key of the
+# private source repo sevrynx/ozlogs). Variables: SUPABASE_URL, optional
+# SOURCE_REF (branch built by schedule/dispatch, default main).
+name: Publish site
+
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch, tag or SHA of sevrynx/ozlogs to build
+        type: string
+        default: main
+      force:
+        description: Build and deploy even when nothing changed
+        type: boolean
+        default: false
+  repository_dispatch:
+    types: [publish]
+
+permissions: {}
+
+concurrency:
+  group: publish-site
+  cancel-in-progress: false
+
+env:
+  SITE_URL: https://sevrynx.github.io/ozlogs-site/
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      build: ${{ steps.cmp.outputs.build }}
+      ref: ${{ steps.cmp.outputs.ref }}
+    steps:
+      - name: Compare live changed_at with the deployed state.txt
+        id: cmp
+        env:
+          SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+          SUPABASE_PUBLISHABLE_KEY: ${{ secrets.SUPABASE_PUBLISHABLE_KEY }}
+          FORCE: ${{ (github.event_name == 'workflow_dispatch' && inputs.force) || (github.event_name == 'repository_dispatch' && github.event.client_payload.force == true) }}
+          REF: ${{ (github.event_name == 'workflow_dispatch' && inputs.ref) || github.event.client_payload.ref || vars.SOURCE_REF || 'main' }}
+        run: |
+          set -euo pipefail
+          if [ -z "${SUPABASE_URL}" ] || [ -z "${SUPABASE_PUBLISHABLE_KEY}" ]; then
+            echo "::error::Set the SUPABASE_URL variable and the SUPABASE_PUBLISHABLE_KEY secret"
+            exit 1
+          fi
+          live=$(curl -fsS --retry 3 --max-time 20 \
+            -H "apikey: ${SUPABASE_PUBLISHABLE_KEY}" \
+            "${SUPABASE_URL%/}/rest/v1/site_state?select=changed_at&id=eq.1" \
+            | jq -r '.[0].changed_at // empty')
+          if [ -z "$live" ]; then
+            echo "::error::site_state.changed_at not readable"
+            exit 1
+          fi
+          # The query string bypasses the Pages CDN cache; 404 before the first deploy.
+          deployed=$(curl -fsS --max-time 20 "${SITE_URL}state.txt?t=$(date +%s)" | tr -d '[:space:]' || true)
+          echo "live=$live deployed=${deployed:-none} force=$FORCE ref=$REF"
+          build=false
+          if [ "$FORCE" = "true" ] || [ "$live" != "$deployed" ]; then build=true; fi
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+          echo "ref=$REF" >> "$GITHUB_OUTPUT"
+          if [ "$build" = "true" ]; then
+            echo "Build needed (live $live, deployed ${deployed:-none}, force $FORCE)" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Up to date ($live): build skipped" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  build:
+    needs: check
+    if: needs.check.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Check out sevrynx/ozlogs (read-only deploy key)
+        uses: actions/checkout@v4
+        with:
+          repository: sevrynx/ozlogs
+          ref: ${{ needs.check.outputs.ref }}
+          ssh-key: ${{ secrets.OZLOGS_SOURCE_DEPLOY_KEY }}
+          persist-credentials: false
+          path: src
+
+      - uses: dart-lang/setup-dart@v1
+        with:
+          sdk: 3.13.7
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Playwright + Chromium (link preview images)
+        run: |
+          mkdir -p "$RUNNER_TEMP/pw" && cd "$RUNNER_TEMP/pw"
+          npm init -y > /dev/null
+          npm install --no-audit --no-fund playwright@1.60.0
+          npx playwright install --with-deps --only-shell chromium
+
+      - name: Build from live Supabase
+        working-directory: src/site
+        env:
+          SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+          SUPABASE_PUBLISHABLE_KEY: ${{ secrets.SUPABASE_PUBLISHABLE_KEY }}
+          PW_DIR: ${{ runner.temp }}/pw
+        run: |
+          dart pub get
+          dart run bin/build_site.dart --source supabase --require-og \
+            --out "$GITHUB_WORKSPACE/build" --base-url "$SITE_URL"
+          test -s "$GITHUB_WORKSPACE/build/state.txt"
+          echo "Built $(cat "$GITHUB_WORKSPACE/build/state.txt") from ${{ needs.check.outputs.ref }} ($(git rev-parse --short HEAD))" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: build
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
