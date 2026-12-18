@@ -70,8 +70,9 @@ jobs:
             echo "::error::site_state.changed_at not readable"
             exit 1
           fi
-          # The query string bypasses the Pages CDN cache; 404 before the first deploy.
-          deployed=$(curl -fsS --max-time 20 "${SITE_URL}state.txt?t=$(date +%s)" | tr -d '[:space:]' || true)
+          # 404 before the first deploy. The Pages CDN may serve a copy up to 10 min old (query strings do
+          # not bypass it): that can cause one redundant rebuild, never a missed one (stale <= deployed <= live).
+          deployed=$(curl -fsS --max-time 20 "${SITE_URL}state.txt" | tr -d '[:space:]' || true)
           echo "live=$live deployed=${deployed:-none} force=$FORCE ref=$REF"
           build=false
           if [ "$FORCE" = "true" ] || [ "$live" != "$deployed" ]; then build=true; fi
