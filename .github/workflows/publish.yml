@@ -1,5 +1,5 @@
 # Builds the oz.logs public site from the live Supabase project and deploys it
-# to GitHub Pages (https://food.ozlogs.com/).
+# to GitHub Pages (https://ozlogs.com/).
 #
 # - Every 10 minutes the check job compares site_state.changed_at (bumped by
 #   every publish, edit, unpublish or delete) with the deployed state.txt and
@@ -38,7 +38,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  SITE_URL: https://food.ozlogs.com/
+  SITE_URL: https://ozlogs.com/
 
 jobs:
   check:

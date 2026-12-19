@@ -1,6 +1,6 @@
 # oz.logs public site (deploy repo)
 
-**Live: https://food.ozlogs.com/**
+**Live: https://ozlogs.com/**
 
 This repository only holds the publish pipeline. The site is built from the private source repo `sevrynx/ozlogs`
 (`site/`, a pure Dart static site generator) with the live content of the "OZ Logs" Supabase project, then deployed to
@@ -11,7 +11,7 @@ GitHub Pages by [`.github/workflows/publish.yml`](.github/workflows/publish.yml)
 1. Khan publishes, edits, unpublishes or deletes a review (or saves settings) in the admin app. A database trigger
    bumps `site_state.changed_at`.
 2. Every 10 minutes the **check** job reads `changed_at` with the publishable key and compares it with the deployed
-   [`state.txt`](https://food.ozlogs.com/state.txt). Equal: the run ends there (a few seconds).
+   [`state.txt`](https://ozlogs.com/state.txt). Equal: the run ends there (a few seconds).
 3. Different: **build** checks out `sevrynx/ozlogs` with a read-only deploy key, runs
    `dart run bin/build_site.dart --source supabase --require-og`, which fetches the published reviews, copies their
    photos into `media/` (the site never loads images from Supabase), renders the link preview PNGs with Playwright and
